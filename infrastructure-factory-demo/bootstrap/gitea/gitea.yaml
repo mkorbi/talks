@@ -1,0 +1,109 @@
+# Gitea as a single pod with SQLite: no Postgres, no Valkey, no Actions.
+# Configured entirely through GITEA__section__KEY environment variables.
+# The image is substituted from versions.env by bootstrap/up.sh (GITEA_IMAGE).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: gitea
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: gitea-data
+  namespace: gitea
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gitea
+  namespace: gitea
+  labels: { app: gitea }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels: { app: gitea }
+  template:
+    metadata:
+      labels: { app: gitea }
+    spec:
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: gitea
+          image: GITEA_IMAGE
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 3000 }
+          env:
+            - { name: GITEA__database__DB_TYPE, value: sqlite3 }
+            - { name: GITEA__database__PATH, value: /var/lib/gitea/data/gitea.db }
+            # The canonical URL is the in-cluster one, so webhook payloads match the
+            # repoURL Argo CD knows. Browsers and the host reach Gitea on
+            # localhost:30030 and get links for that host through URL detection.
+            - { name: GITEA__server__ROOT_URL, value: "http://gitea-http.gitea.svc.cluster.local:3000/" }
+            - { name: GITEA__server__PUBLIC_URL_DETECTION, value: auto }
+            - { name: GITEA__server__HTTP_PORT, value: "3000" }
+            - { name: GITEA__server__DISABLE_SSH, value: "true" }
+            - { name: GITEA__server__START_SSH_SERVER, value: "false" }
+            - { name: GITEA__server__LFS_START_SERVER, value: "false" }
+            # No CDN, no Gravatar, no update checks: the venue Wi-Fi may be gone.
+            - { name: GITEA__server__OFFLINE_MODE, value: "true" }
+            - { name: GITEA__cron_0x2E_update_checker__ENABLED, value: "false" }
+            - { name: GITEA__security__INSTALL_LOCK, value: "true" }
+            - name: GITEA__security__SECRET_KEY
+              valueFrom: { secretKeyRef: { name: gitea-secrets, key: secret-key } }
+            - name: GITEA__security__INTERNAL_TOKEN
+              valueFrom: { secretKeyRef: { name: gitea-secrets, key: internal-token } }
+            - { name: GITEA__service__DISABLE_REGISTRATION, value: "true" }
+            - { name: GITEA__service__DEFAULT_KEEP_EMAIL_PRIVATE, value: "true" }
+            - { name: GITEA__session__PROVIDER, value: db }
+            - { name: GITEA__indexer__ISSUE_INDEXER_TYPE, value: db }
+            # Webhooks go to in-cluster services (Argo CD, merge bot). Gitea 28 needs
+            # explicit CIDRs for non-public addresses: kind's service and pod ranges.
+            - { name: GITEA__security__ALLOWED_HOST_LIST, value: "10.96.0.0/12,10.244.0.0/16" }
+            # Strict: Gitea may call only the hosts above, nothing on the internet.
+            - { name: GITEA__security__EGRESS_MODE, value: strict }
+            - { name: GITEA__webhook__DELIVER_TIMEOUT, value: "5" }
+            - { name: GITEA__repository__DEFAULT_BRANCH, value: main }
+            # One commit per PR on main, so "revert the commit of the last sync" is one git revert.
+            - { name: GITEA__repository_0x2E_pull-request__DEFAULT_MERGE_STYLE, value: squash }
+            - { name: GITEA__actions__ENABLED, value: "false" }
+            - { name: GITEA__packages__ENABLED, value: "false" }
+            - { name: GITEA__mailer__ENABLED, value: "false" }
+            - { name: GITEA__ui__DEFAULT_THEME, value: gitea-dark }
+            - { name: GITEA__log__LEVEL, value: Warn }
+          readinessProbe:
+            httpGet: { path: /api/healthz, port: http }
+            periodSeconds: 3
+          livenessProbe:
+            httpGet: { path: /api/healthz, port: http }
+            initialDelaySeconds: 30
+            periodSeconds: 10
+          resources:
+            requests: { cpu: 50m, memory: 128Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: data, mountPath: /var/lib/gitea, subPath: data }
+            - { name: data, mountPath: /etc/gitea, subPath: config }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: gitea-data }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gitea-http
+  namespace: gitea
+spec:
+  type: NodePort
+  selector: { app: gitea }
+  ports:
+    - { name: http, port: 3000, targetPort: http, nodePort: 30030 }

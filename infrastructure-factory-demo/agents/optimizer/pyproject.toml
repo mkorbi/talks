@@ -1,0 +1,20 @@
+[project]
+name = "optimizer"
+version = "0.1.0"
+description = "Act III: improves the catalog defaults (the line) from 7 days of utilization, through the platform MCP server only."
+requires-python = ">=3.14"
+dependencies = [
+    "agent-kit",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+]
+
+[project.scripts]
+optimizer = "optimizer.run:main"
+
+[tool.uv.sources]
+agent-kit = { path = "../kit" }
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"

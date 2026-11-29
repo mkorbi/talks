@@ -1,0 +1,20 @@
+[project]
+name = "merge-bot"
+version = "0.1.0"
+description = "Merges platform-gitops pull requests according to their risk class."
+requires-python = ">=3.14"
+dependencies = [
+    "httpx==0.29.0",
+    "prometheus-client==0.26.0",
+    "starlette==1.10.0",
+    "uvicorn==0.55.0",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+]
+
+[project.scripts]
+merge-bot = "merge_bot.app:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"

@@ -1,0 +1,14 @@
+# Crossplane v2. The package cache is a PVC on a host folder (see
+# bootstrap/crossplane/package-cache.yaml), so functions install offline.
+args:
+  # Re-check composites every 20s instead of every minute: preview environments
+  # read their database secret from another namespace, which is not watched.
+  - --poll-interval=20s
+packageCache:
+  pvc: crossplane-package-cache
+resourcesCrossplane:
+  requests: { cpu: 50m, memory: 128Mi }
+  limits: { memory: 512Mi }
+resourcesRBACManager:
+  requests: { cpu: 20m, memory: 48Mi }
+  limits: { memory: 256Mi }

@@ -1,0 +1,22 @@
+# Seeded history for Act III: the preview-environment databases of the last
+# 7 days. generate.py turns it into factory_utilization_ratio samples (share of
+# each 5-minute slot with active queries) and load.sh backfills them into
+# Prometheus, so the optimizer's result never depends on real traffic.
+#
+# sizeFrom: default  - the request left the size to the catalog default
+#           request  - the team asked for this size explicitly
+# profile:  how the database is used (see generate.py)
+timezone_offset_hours: 1   # the teams work in Europe
+databases:
+  - { team: checkout, environment: checkout-loyalty-points, size: S,  sizeFrom: default, profile: workday }
+  - { team: checkout, environment: checkout-apple-pay,      size: S,  sizeFrom: default, profile: ci }
+  - { team: checkout, environment: checkout-gift-cards,     size: S,  sizeFrom: default, profile: forgotten }
+  - { team: checkout, environment: checkout-black-friday,   size: M,  sizeFrom: request, profile: load-test }
+  - { team: checkout, environment: checkout-promo-codes,    size: S,  sizeFrom: default, profile: forgotten }
+  - { team: checkout, environment: checkout-wishlist,       size: S,  sizeFrom: default, profile: ci }
+  - { team: payments, environment: payments-sepa-instant,   size: S,  sizeFrom: default, profile: workday }
+  - { team: payments, environment: payments-refunds-v2,     size: S,  sizeFrom: default, profile: ci }
+  - { team: payments, environment: payments-klarna,         size: S,  sizeFrom: default, profile: forgotten }
+  - { team: payments, environment: payments-fraud-rules,    size: M,  sizeFrom: request, profile: load-test }
+  - { team: payments, environment: payments-invoices,       size: S,  sizeFrom: default, profile: ci }
+  - { team: payments, environment: payments-payouts,        size: XS, sizeFrom: request, profile: forgotten }

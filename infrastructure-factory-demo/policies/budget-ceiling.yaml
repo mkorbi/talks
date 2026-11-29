@@ -1,0 +1,108 @@
+# Guardrail: a team's catalog requests must fit its daily budget.
+# Costs come from catalog-defaults, budgets from the ConfigMap labelled
+# factory.demo/budget-for=<team> in factory-system. The message tells an agent
+# what would fit, so a denial is something to fix and retry, not a dead end.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: budget-ceiling
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    policies.kyverno.io/title: Budget ceiling
+    policies.kyverno.io/description: >-
+      The summed daily cost of a team's PostgresDatabases and PreviewEnvironments
+      must stay within the team's daily budget.
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [catalog.factory.demo]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [postgresdatabases, previewenvironments]
+  matchConditions:
+    # New requests and resizes only. Controllers updating an existing request
+    # (Crossplane, Argo CD self-heal) are never blocked by a budget changed since.
+    - name: new-or-resized
+      expression: >-
+        request.operation == "CREATE" ||
+        (object.kind == "PostgresDatabase" &&
+         object.spec.?size.orValue("") != oldObject.spec.?size.orValue(""))
+  variables:
+    - name: team
+      expression: object.spec.team
+    - name: catalog
+      expression: >-
+        yaml.parse(resource.Get("v1", "configmaps", "factory-system", "catalog-defaults").data["catalog.yaml"])
+    - name: defaultSize
+      expression: variables.catalog.postgres.defaults.size
+    - name: budgets
+      expression: >-
+        dyn(resource.List("v1", "configmaps", "factory-system", {"factory.demo/budget-for": variables.team}).items)
+    - name: budgetCents
+      expression: >-
+        variables.budgets.size() == 0 ? 0 :
+        int(math.round(double(variables.budgets[0].data.dailyBudgetEur) * 100.0, 0))
+    - name: previewCents
+      expression: int(math.round(double(variables.catalog.preview.costPerDayEur) * 100.0, 0))
+    # Everything the team already has, except the object under review.
+    - name: otherDatabaseCents
+      expression: >-
+        dyn(resource.List("catalog.factory.demo/v1alpha1", "postgresdatabases", "").items)
+          .filter(d, d.spec.team == variables.team &&
+            !(d.metadata.name == object.metadata.name &&
+              d.metadata.namespace == object.metadata.?namespace.orValue("")))
+          .map(d, int(math.round(double(
+            variables.catalog.postgres.sizes[d.spec.?size.orValue(variables.defaultSize)].costPerDayEur) * 100.0, 0)))
+    - name: otherPreviewCount
+      expression: >-
+        dyn(resource.List("catalog.factory.demo/v1alpha1", "previewenvironments", "").items)
+          .filter(p, p.spec.team == variables.team &&
+            !(object.kind == "PreviewEnvironment" && p.metadata.name == object.metadata.name))
+          .size()
+    - name: remainingCents
+      expression: >-
+        variables.budgetCents
+        - ([0] + variables.otherDatabaseCents).sum()
+        - variables.otherPreviewCount * variables.previewCents
+    - name: isDatabase
+      expression: object.kind == "PostgresDatabase"
+    - name: requestedSize
+      expression: 'variables.isDatabase ? object.spec.?size.orValue(variables.defaultSize) : ""'
+    - name: requestCents
+      expression: >-
+        variables.isDatabase
+          ? int(math.round(double(variables.catalog.postgres.sizes[variables.requestedSize].costPerDayEur) * 100.0, 0))
+          : variables.previewCents
+    - name: fittingSizes
+      expression: >-
+        ["XS", "S", "M", "L"].filter(s, s in variables.catalog.postgres.sizes &&
+          int(math.round(double(variables.catalog.postgres.sizes[s].costPerDayEur) * 100.0, 0)) <= variables.remainingCents)
+    # Euro amounts with two decimals, from integer cents.
+    - name: costText
+      expression: >-
+        string(variables.requestCents / 100) + "." +
+        (variables.requestCents % 100 < 10 ? "0" : "") + string(variables.requestCents % 100)
+    - name: leftText
+      expression: >-
+        variables.remainingCents <= 0 ? "0.00" :
+        string(variables.remainingCents / 100) + "." +
+        (variables.remainingCents % 100 < 10 ? "0" : "") + string(variables.remainingCents % 100)
+  validations:
+    - expression: variables.budgets.size() > 0
+      messageExpression: >-
+        "Denied by policy budget-ceiling: team " + variables.team +
+        " has no budget. Ask the platform team to create one before requesting from the catalog."
+    - expression: variables.budgets.size() == 0 || variables.requestCents <= variables.remainingCents
+      messageExpression: >-
+        variables.isDatabase
+          ? "Denied by policy budget-ceiling: size " + variables.requestedSize + " costs " + variables.costText +
+            " EUR/day, team " + variables.team + " has " + variables.leftText + " EUR/day left. Allowed sizes: " +
+            (variables.fittingSizes.size() > 0 ? variables.fittingSizes.join(", ")
+              : "none. Remove an existing request or ask the platform team for more budget") + "."
+          : "Denied by policy budget-ceiling: a PreviewEnvironment costs " + variables.costText +
+            " EUR/day, team " + variables.team + " has " + variables.leftText +
+            " EUR/day left. Remove an existing request or ask the platform team for more budget."

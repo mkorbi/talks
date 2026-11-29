@@ -1,0 +1,115 @@
+# PostgresDatabase -> one CloudNativePG Cluster in the team namespace.
+# Every size, price and default comes from catalog-defaults, so changing the
+# line is a one-file change there and never touches a team's request.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: postgresdatabase
+  labels:
+    catalog.factory.demo/product: postgres
+spec:
+  compositeTypeRef:
+    apiVersion: catalog.factory.demo/v1alpha1
+    kind: PostgresDatabase
+  mode: Pipeline
+  pipeline:
+    - step: render
+      functionRef:
+        name: function-go-templating
+      requirements:
+        requiredResources:
+          - requirementName: catalog
+            apiVersion: v1
+            kind: ConfigMap
+            name: catalog-defaults
+            namespace: factory-system
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{- $layout := "2006-01-02T15:04:05Z07:00" }}
+            {{- $xr := .observed.composite.resource }}
+            {{- $required := merge (dict) (.requiredResources | default dict) (.extraResources | default dict) }}
+            {{- $catalogItems := dig "catalog" "items" (list) $required }}
+            {{- if not $catalogItems }}{{ fail "ConfigMap factory-system/catalog-defaults not found" }}{{ end }}
+            {{- $catalog := index (index $catalogItems 0).resource.data "catalog.yaml" | fromYaml }}
+            {{- $pg := $catalog.postgres }}
+            {{- $sizeName := dig "spec" "size" $pg.defaults.size $xr }}
+            {{- $size := index $pg.sizes $sizeName }}
+            {{- $name := $xr.metadata.name }}
+            {{- $ns := $xr.metadata.namespace }}
+            {{- $idle := int (dig "scaleToZeroAfterIdleMinutes" 0 $pg.defaults) }}
+
+            {{- /* Observed state of the CNPG cluster */}}
+            {{- $cluster := dig "resources" "cluster" "resource" (dict) .observed }}
+            {{- $ready := false }}
+            {{- range (dig "status" "conditions" (list) $cluster) }}
+            {{- if and (eq .type "Ready") (eq .status "True") }}{{ $ready = true }}{{ end }}
+            {{- end }}
+
+            {{- $requestedAt := dig "metadata" "annotations" "factory.demo/requested-at" $xr.metadata.creationTimestamp $xr }}
+            {{- $readyAt := dig "status" "readyAt" "" $xr }}
+            {{- if and $ready (not $readyAt) }}{{ $readyAt = dateInZone $layout now "UTC" }}{{ end }}
+
+            {{- $phase := "Pending" }}
+            {{- $message := "waiting for the database cluster" }}
+            {{- if $ready }}{{ $phase = "Ready" }}{{ $message = "database is accepting connections" }}
+            {{- else if $readyAt }}{{ $phase = "Degraded" }}{{ $message = dig "status" "phase" "not ready" $cluster }}
+            {{- else if $cluster }}{{ $phase = "Provisioning" }}{{ $message = dig "status" "phase" "creating" $cluster }}
+            {{- end }}
+            ---
+            apiVersion: postgresql.cnpg.io/v1
+            kind: Cluster
+            metadata:
+              name: {{ $name }}
+              namespace: {{ $ns }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: cluster
+                gotemplating.fn.crossplane.io/ready: {{ if $ready }}"True"{{ else }}"False"{{ end }}
+                {{- if gt $idle 0 }}
+                factory.demo/scale-to-zero-after-idle-minutes: "{{ $idle }}"
+                {{- end }}
+              labels:
+                factory.demo/team: {{ $xr.spec.team }}
+                factory.demo/product: postgres
+                factory.demo/size: {{ $sizeName }}
+                factory.demo/region: {{ $xr.spec.region }}
+                factory.demo/data-class: {{ $xr.spec.dataClass }}
+            spec:
+              instances: 1
+              imageName: {{ $pg.image }}
+              enableSuperuserAccess: false
+              bootstrap:
+                initdb:
+                  database: app
+                  owner: app
+              storage:
+                size: {{ $size.storage }}
+              resources:
+                requests:
+                  cpu: {{ $size.cpu }}
+                  memory: {{ $size.memory }}
+                limits:
+                  memory: {{ $size.memory }}
+              postgresql:
+                parameters:
+                  shared_buffers: {{ $size.sharedBuffers }}
+                  max_connections: "{{ $size.maxConnections }}"
+            ---
+            apiVersion: catalog.factory.demo/v1alpha1
+            kind: PostgresDatabase
+            status:
+              phase: {{ $phase }}
+              message: {{ $message | quote }}
+              size: {{ $sizeName }}
+              connectionSecret: {{ $name }}-app
+              endpoint: {{ $name }}-rw.{{ $ns }}.svc:5432
+              sloTarget: {{ $pg.slo | quote }}
+              costPerDay: {{ $size.costPerDayEur }}
+              requestedAt: {{ $requestedAt }}
+              {{- if $readyAt }}
+              readyAt: {{ $readyAt }}
+              timeToUsableCapacitySeconds: {{ sub (toDate $layout $readyAt).Unix (toDate $layout $requestedAt).Unix }}
+              {{- end }}

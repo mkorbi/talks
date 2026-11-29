@@ -1,0 +1,33 @@
+# Everything team payments requested from the catalog. Agents never write here
+# directly: the platform MCP server opens a PR, the merge bot decides.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: team-payments
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  labels:
+    factory.demo/owner: team-payments
+    factory.demo/team: payments
+spec:
+  project: default
+  source:
+    repoURL: http://gitea-http.gitea.svc.cluster.local:3000/factory/platform-gitops.git
+    targetRevision: main
+    path: teams/payments
+    directory: { recurse: true }
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: team-payments
+  syncPolicy:
+    # A team with no catalog requests is a valid state (it is the start state of
+    # the demo), so Argo CD may prune the last resource of this app.
+    automated: { prune: true, selfHeal: true, allowEmpty: true }
+    # Catalog kinds exist only once platform-config has synced the XRDs.
+    syncOptions: [SkipDryRunOnMissingResource=true]
+    retry:
+      # A fix pushed while a broken commit is still retrying wins immediately.
+      refresh: true
+      limit: 10
+      backoff: { duration: 5s, factor: 2, maxDuration: 1m }

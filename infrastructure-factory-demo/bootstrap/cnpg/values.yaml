@@ -1,0 +1,6 @@
+# CloudNativePG operator. Database clusters come from the PostgresDatabase product.
+resources:
+  requests: { cpu: 20m, memory: 64Mi }
+  limits: { memory: 256Mi }
+monitoring:
+  podMonitorEnabled: false

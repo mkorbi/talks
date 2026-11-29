@@ -1,0 +1,53 @@
+# agentgateway: the only door for agents, on localhost:30400.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agentgateway
+  namespace: factory-platform
+  labels: { app: agentgateway }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: agentgateway }
+  template:
+    metadata:
+      labels: { app: agentgateway }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "15020"
+        factory.demo/config-hash: __CONFIG_HASH__
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: agentgateway
+          image: __AGENTGATEWAY_IMAGE__
+          imagePullPolicy: IfNotPresent
+          args: ["-f", "/config/config.yaml"]
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: metrics, containerPort: 15020 }
+            - { name: ready, containerPort: 15021 }
+          envFrom:
+            - secretRef: { name: agentgateway-llm }
+          readinessProbe:
+            httpGet: { path: /healthz/ready, port: ready }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 48Mi }
+            limits: { memory: 256Mi }
+          volumeMounts:
+            - { name: config, mountPath: /config, readOnly: true }
+      volumes:
+        - name: config
+          configMap: { name: agentgateway-config }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agentgateway
+  namespace: factory-platform
+spec:
+  type: NodePort
+  selector: { app: agentgateway }
+  ports:
+    - { name: http, port: 8080, targetPort: http, nodePort: 30400 }

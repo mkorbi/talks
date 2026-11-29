@@ -1,0 +1,87 @@
+# The platform agent (Act II): Alertmanager posts alerts to it, it answers with
+# a rollback proposal. Its only way out is agentgateway, for the model and for
+# the platform MCP server: no service-account token, and a NetworkPolicy that
+# allows nothing else (besides DNS and traces).
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-agent
+  namespace: factory-platform
+  labels: { app: platform-agent }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: platform-agent }
+  template:
+    metadata:
+      labels: { app: platform-agent }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: platform-agent
+          image: __PLATFORM_AGENT_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - { name: GATEWAY_URL, value: "http://agentgateway.factory-platform.svc.cluster.local:8080" }
+            - { name: MODEL, value: "__AGENT_MODEL__" }
+            - name: AGENT_KEY
+              valueFrom: { secretKeyRef: { name: platform-agent-key, key: key } }
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://opentelemetry-collector.observability.svc.cluster.local:4318" }
+            - { name: GOOSE_SERVICE_NAME, value: "platform-agent-goose" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 10m, memory: 96Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-agent
+  namespace: factory-platform
+spec:
+  selector: { app: platform-agent }
+  ports:
+    - { name: http, port: 8080, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-agent
+  namespace: factory-platform
+spec:
+  podSelector:
+    matchLabels: { app: platform-agent }
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # Alertmanager's webhook and Prometheus' scrape.
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+      ports:
+        - { port: 8080, protocol: TCP }
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app: agentgateway }
+      ports:
+        - { port: 8080, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: opentelemetry-collector }
+      ports:
+        - { port: 4318, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }

@@ -1,0 +1,22 @@
+# Team payments: larger budget, may use region us. Confidential data still
+# stays in eu (region-eu-only applies to every team).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-payments
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+  labels:
+    factory.demo/team: payments
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: team-budget-payments
+  namespace: factory-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    factory.demo/budget-for: payments
+data:
+  dailyBudgetEur: "20.00"

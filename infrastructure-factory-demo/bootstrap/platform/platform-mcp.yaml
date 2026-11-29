@@ -1,0 +1,124 @@
+# The platform MCP server. Reachable only from agentgateway (NetworkPolicy);
+# allowed to dry-run catalog requests but never to persist anything
+# (ValidatingAdmissionPolicy below). Real changes go through Git.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-mcp
+  namespace: factory-platform
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: factory:platform-mcp
+rules:
+  - apiGroups: [catalog.factory.demo]
+    resources: [postgresdatabases, previewenvironments]
+    verbs: [get, list, watch, create, patch]   # create/patch for dry-run only, see the policy below
+  - apiGroups: [""]
+    resources: [configmaps, namespaces, events]
+    verbs: [get, list, watch]
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: factory:platform-mcp
+roleRef: { apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "factory:platform-mcp" }
+subjects:
+  - { kind: ServiceAccount, name: platform-mcp, namespace: factory-platform }
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: platform-mcp-dry-run-only
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [catalog.factory.demo]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE, DELETE]
+        resources: ["*"]
+  matchConditions:
+    - name: is-platform-mcp
+      expression: request.userInfo.username == "system:serviceaccount:factory-platform:platform-mcp"
+  validations:
+    - expression: request.dryRun == true
+      message: The platform MCP server may only dry-run catalog requests; real changes go through platform-gitops.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: platform-mcp-dry-run-only
+spec:
+  policyName: platform-mcp-dry-run-only
+  validationActions: [Deny]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-mcp
+  namespace: factory-platform
+  labels: { app: platform-mcp }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: platform-mcp }
+  template:
+    metadata:
+      labels: { app: platform-mcp }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+    spec:
+      serviceAccountName: platform-mcp
+      containers:
+        - name: platform-mcp
+          image: __MCP_PLATFORM_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: mcp, containerPort: 8080 }
+            - { name: metrics, containerPort: 9090 }
+          env:
+            - name: GITEA_TOKEN
+              valueFrom: { secretKeyRef: { name: platform-mcp-gitea, key: token } }
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://opentelemetry-collector.observability.svc.cluster.local:4318" }
+            - { name: OTEL_SERVICE_NAME, value: platform-mcp }
+          readinessProbe:
+            httpGet: { path: /healthz, port: mcp }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 96Mi }
+            limits: { memory: 256Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-mcp
+  namespace: factory-platform
+spec:
+  selector: { app: platform-mcp }
+  ports:
+    - { name: mcp, port: 8080, targetPort: mcp }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-mcp
+  namespace: factory-platform
+spec:
+  podSelector:
+    matchLabels: { app: platform-mcp }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: agentgateway }
+      ports: [{ port: 8080 }]
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+      ports: [{ port: 9090 }]

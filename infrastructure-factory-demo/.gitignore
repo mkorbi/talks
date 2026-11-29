@@ -1,0 +1,7 @@
+.env
+.bin/
+.cache/
+.state/
+*.tar
+__pycache__/
+.venv/

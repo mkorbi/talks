@@ -1,0 +1,27 @@
+# Platform-owned configuration: namespaces, team budgets, catalog defaults.
+# Changes here are reviewed by the platform team.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: platform-config
+  namespace: argocd
+  annotations:
+    argocd.argoproj.io/sync-wave: "0"
+  labels:
+    factory.demo/owner: platform-team
+spec:
+  project: default
+  source:
+    repoURL: http://gitea-http.gitea.svc.cluster.local:3000/factory/platform-gitops.git
+    targetRevision: main
+    path: platform
+    directory: { recurse: true }
+  destination:
+    server: https://kubernetes.default.svc
+  syncPolicy:
+    automated: { prune: true, selfHeal: true }
+    retry:
+      # A fix pushed while a broken commit is still retrying wins immediately.
+      refresh: true
+      limit: 10
+      backoff: { duration: 5s, factor: 2, maxDuration: 1m }

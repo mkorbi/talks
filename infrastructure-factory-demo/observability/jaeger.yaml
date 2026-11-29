@@ -1,0 +1,53 @@
+# Jaeger v2 all-in-one with in-memory storage: the trace UI for agent tool calls.
+# Langfuse needs ClickHouse, Redis, S3 and Postgres (several GB on a laptop), so
+# the demo uses Jaeger; see docs in README.md.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: jaeger
+  namespace: observability
+  labels: { app: jaeger }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: jaeger }
+  template:
+    metadata:
+      labels: { app: jaeger }
+    spec:
+      containers:
+        - name: jaeger
+          image: JAEGER_IMAGE
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: ui, containerPort: 16686 }
+            - { name: otlp-grpc, containerPort: 4317 }
+            - { name: otlp-http, containerPort: 4318 }
+          readinessProbe:
+            httpGet: { path: /, port: ui }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 20m, memory: 64Mi }
+            limits: { memory: 384Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger
+  namespace: observability
+spec:
+  selector: { app: jaeger }
+  ports:
+    - { name: otlp-grpc, port: 4317, targetPort: otlp-grpc }
+    - { name: otlp-http, port: 4318, targetPort: otlp-http }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: jaeger-ui
+  namespace: observability
+spec:
+  type: NodePort
+  selector: { app: jaeger }
+  ports:
+    - { name: ui, port: 16686, targetPort: ui, nodePort: 30686 }

@@ -1,0 +1,61 @@
+# Guardrail: every catalog request carries a risk class that the merge bot acts on.
+#
+#   high    PostgresDatabase with dataClass confidential, or size L  -> platform-team approves
+#   medium  PostgresDatabase size M                                  -> a human approves
+#   low     everything else (XS, S, preview environments)            -> merged without a human
+#
+# Runs in server-side dry-run too, so the platform MCP server learns the class
+# before it opens the pull request.
+apiVersion: policies.kyverno.io/v1
+kind: MutatingPolicy
+metadata:
+  name: risk-class
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    policies.kyverno.io/title: Risk class
+    policies.kyverno.io/description: >-
+      Annotates catalog requests with factory.demo/risk-class (low, medium, high)
+      derived from product, size and data class.
+spec:
+  evaluation:
+    admission:
+      enabled: true
+    mutateExisting:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [catalog.factory.demo]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [postgresdatabases, previewenvironments]
+  variables:
+    - name: catalog
+      expression: >-
+        yaml.parse(resource.Get("v1", "configmaps", "factory-system", "catalog-defaults").data["catalog.yaml"])
+    - name: isDatabase
+      expression: object.kind == "PostgresDatabase"
+    - name: size
+      expression: 'variables.isDatabase ? object.spec.?size.orValue(variables.catalog.postgres.defaults.size) : ""'
+    - name: dataClass
+      expression: object.spec.?dataClass.orValue("internal")
+    - name: risk
+      expression: >-
+        !variables.isDatabase ? "low" :
+        (variables.dataClass == "confidential" || variables.size == "L") ? "high" :
+        variables.size == "M" ? "medium" : "low"
+    - name: reason
+      expression: >-
+        !variables.isDatabase ? "short-lived preview environment" :
+        "PostgresDatabase size " + variables.size + ", dataClass " + variables.dataClass
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            metadata: Object.metadata{
+              annotations: {
+                "factory.demo/risk-class": variables.risk,
+                "factory.demo/risk-reason": variables.reason
+              }
+            }
+          }

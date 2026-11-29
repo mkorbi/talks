@@ -1,0 +1,79 @@
+# Grafana with one provisioned dashboard, "Factory floor". No sidecars, no
+# plugins, no persistence: the datasource comes from this file and the
+# dashboard from the grafana-dashboards ConfigMap (observability/dashboards/),
+# so it starts offline and comes back unchanged after a restart.
+# The chart defaults to the -distroless image, which Docker 29 (containerd
+# store) pulls and runs but cannot docker save for the offline archive.
+image:
+  tag: "13.3.2"
+testFramework:
+  enabled: false
+initChownData:
+  enabled: false
+persistence:
+  enabled: false
+service:
+  type: NodePort
+  nodePort: 30300
+admin:
+  existingSecret: grafana-admin
+  userKey: admin-user
+  passwordKey: admin-password
+# Grafana 13 settles around 300 MiB here; at a 320Mi limit its Go GC ran hot
+# (8 CPU cores) and the probes timed out.
+resources:
+  requests: { cpu: 50m, memory: 256Mi }
+  limits: { memory: 512Mi }
+
+datasources:
+  datasources.yaml:
+    apiVersion: 1
+    datasources:
+      - name: Prometheus
+        uid: prometheus
+        type: prometheus
+        access: proxy
+        url: http://prometheus-server.observability.svc.cluster.local
+        isDefault: true
+        jsonData:
+          timeInterval: 10s
+
+dashboardProviders:
+  dashboardproviders.yaml:
+    apiVersion: 1
+    providers:
+      - name: factory
+        orgId: 1
+        folder: ""
+        type: file
+        disableDeletion: true
+        allowUiUpdates: false
+        options:
+          path: /var/lib/grafana/dashboards/factory
+dashboardsConfigMaps:
+  factory: grafana-dashboards
+
+grafana.ini:
+  analytics:
+    check_for_updates: false
+    check_for_plugin_updates: false
+    reporting_enabled: false
+    feedback_links_enabled: false
+  plugins:
+    # Grafana 12+ installs some plugins from the internet at start; not here.
+    preinstall_disabled: true
+    preinstall_auto_update: "false"
+  news:
+    news_feed_enabled: false
+  security:
+    disable_gravatar: true
+  snapshots:
+    external_enabled: false
+  users:
+    default_theme: dark
+  # The audience and the presenter look without logging in.
+  auth.anonymous:
+    enabled: true
+    org_role: Viewer
+  dashboards:
+    default_home_dashboard_path: /var/lib/grafana/dashboards/factory/factory-floor.json

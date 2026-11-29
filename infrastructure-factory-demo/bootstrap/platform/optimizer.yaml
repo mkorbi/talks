@@ -1,0 +1,69 @@
+# The optimizer agent (Act III). In real life it runs nightly; on the demo
+# laptop the CronJob is suspended and make act3 starts a Job from it. Like the
+# platform agent it has no service-account token and can only reach
+# agentgateway (and DNS, and the trace collector).
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: optimizer
+  namespace: factory-platform
+  labels: { app: optimizer }
+spec:
+  schedule: "0 3 * * *"
+  suspend: true
+  concurrencyPolicy: Forbid
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 900
+      ttlSecondsAfterFinished: 3600
+      template:
+        metadata:
+          labels: { app: optimizer }
+        spec:
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
+            - name: optimizer
+              image: __OPTIMIZER_IMAGE__
+              imagePullPolicy: IfNotPresent
+              env:
+                - { name: GATEWAY_URL, value: "http://agentgateway.factory-platform.svc.cluster.local:8080" }
+                - { name: MODEL, value: "__AGENT_MODEL__" }
+                - name: AGENT_KEY
+                  valueFrom: { secretKeyRef: { name: optimizer-agent-key, key: key } }
+                - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://opentelemetry-collector.observability.svc.cluster.local:4318" }
+                - { name: GOOSE_SERVICE_NAME, value: "optimizer-goose" }
+              resources:
+                requests: { cpu: 10m, memory: 96Mi }
+                limits: { memory: 384Mi }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: optimizer
+  namespace: factory-platform
+spec:
+  podSelector:
+    matchLabels: { app: optimizer }
+  policyTypes: [Ingress, Egress]
+  ingress: []
+  egress:
+    - to:
+        - podSelector:
+            matchLabels: { app: agentgateway }
+      ports:
+        - { port: 8080, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: opentelemetry-collector }
+      ports:
+        - { port: 4318, protocol: TCP }
+    - to:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: kube-system }
+      ports:
+        - { port: 53, protocol: UDP }
+        - { port: 53, protocol: TCP }

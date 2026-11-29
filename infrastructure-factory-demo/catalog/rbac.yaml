@@ -1,0 +1,24 @@
+# Crossplane may compose only what it is allowed to: CNPG clusters for the
+# database product, and namespace, secret, deployment, service and ingress for
+# preview environments.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crossplane:aggregate-to-crossplane:factory-catalog
+  labels:
+    rbac.crossplane.io/aggregate-to-crossplane: "true"
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+rules:
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters]
+    verbs: ["*"]
+  - apiGroups: [""]
+    resources: [namespaces, secrets, services, configmaps]
+    verbs: ["*"]
+  - apiGroups: [apps]
+    resources: [deployments]
+    verbs: ["*"]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses]
+    verbs: ["*"]

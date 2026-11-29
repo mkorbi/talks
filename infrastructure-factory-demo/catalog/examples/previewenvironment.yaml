@@ -1,0 +1,17 @@
+# Milestone 2 example: the checkout service at the "good" image, wired to checkout-db.
+apiVersion: catalog.factory.demo/v1alpha1
+kind: PreviewEnvironment
+metadata:
+  name: checkout-example
+  labels:
+    factory.demo/team: checkout
+spec:
+  team: checkout
+  service: checkout
+  branch: example
+  imageTag: good
+  region: eu
+  ttlHours: 8
+  database:
+    name: checkout-db
+  justification: Milestone 2 check of the catalog.

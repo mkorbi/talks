@@ -1,0 +1,25 @@
+# One OTLP endpoint for every component (MCP server, merge bot, agentgateway,
+# checkout). Traces go to Jaeger; swapping in Langfuse is one exporter.
+mode: deployment
+image:
+  repository: otel/opentelemetry-collector-k8s
+resources:
+  requests: { cpu: 20m, memory: 64Mi }
+  limits: { memory: 256Mi }
+config:
+  processors:
+    batch:
+      timeout: 2s
+  exporters:
+    otlp/jaeger:
+      endpoint: jaeger.observability.svc.cluster.local:4317
+      tls:
+        insecure: true
+  service:
+    pipelines:
+      traces:
+        receivers: [otlp]
+        processors: [memory_limiter, batch]
+        exporters: [otlp/jaeger]
+      metrics: null
+      logs: null

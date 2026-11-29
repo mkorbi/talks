@@ -1,0 +1,23 @@
+# Team checkout: its namespace and its daily budget for catalog requests.
+# The budget-ceiling policy reads the ConfigMap; region-eu-only reads the label.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: team-checkout
+  annotations:
+    argocd.argoproj.io/sync-wave: "-3"
+  labels:
+    factory.demo/team: checkout
+    factory.demo/eu-only: "true"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: team-budget-checkout
+  namespace: factory-system
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+  labels:
+    factory.demo/budget-for: checkout
+data:
+  dailyBudgetEur: "5.00"

@@ -1,0 +1,25 @@
+# Kyverno as an admission controller only: the guardrails run on admission and
+# in server-side dry-run. No background scans, cleanup or report controllers.
+upgrade:
+  # Fresh clusters only ever get policies.kyverno.io types, nothing legacy to check.
+  acknowledgeLegacyPoliciesNotEnforced: true
+  legacyPolicyCheck:
+    enabled: false
+webhooksCleanup:
+  # make down deletes the whole cluster.
+  enabled: false
+features:
+  admissionReports:
+    enabled: false
+admissionController:
+  replicas: 1
+  container:
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits: { memory: 384Mi }
+backgroundController:
+  enabled: false
+cleanupController:
+  enabled: false
+reportsController:
+  enabled: false

@@ -1,0 +1,44 @@
+# The line: sizes, prices, SLOs and defaults of every product in one place.
+# The compositions, the Kyverno policies and the platform MCP server all read
+# this ConfigMap. Act III proposes a change to the defaults here, which needs
+# the platform team's approval.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalog-defaults
+  namespace: factory-system
+  labels:
+    factory.demo/catalog: "true"
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+data:
+  catalog.yaml: |
+    currency: EUR
+    postgres:
+      description: PostgreSQL database (CloudNativePG, one instance) in the team namespace.
+      image: ${POSTGRES_IMAGE}
+      slo: 99.5% monthly availability
+      regions: [eu, us]
+      dataClasses: [public, internal, confidential]
+      defaults:
+        size: S
+        # 0 keeps idle databases running. Above 0, a database with no
+        # connections for that many minutes is hibernated.
+        scaleToZeroAfterIdleMinutes: 0
+      sizes:
+        XS: { cpu: 50m,  memory: 192Mi, storage: 1Gi, sharedBuffers: 32MB,  maxConnections: 25,  costPerDayEur: 0.80 }
+        S:  { cpu: 100m, memory: 256Mi, storage: 1Gi, sharedBuffers: 64MB,  maxConnections: 50,  costPerDayEur: 1.90 }
+        M:  { cpu: 250m, memory: 512Mi, storage: 2Gi, sharedBuffers: 128MB, maxConnections: 100, costPerDayEur: 6.40 }
+        L:  { cpu: 500m, memory: 1Gi,   storage: 4Gi, sharedBuffers: 256MB, maxConnections: 200, costPerDayEur: 12.80 }
+    preview:
+      description: One service at a branch image, in its own namespace with its own URL.
+      slo: best effort, removed after ttlHours
+      regions: [eu, us]
+      dataClasses: [public, internal]
+      imageRegistry: factory.local
+      urlTemplate: http://{name}.preview.localhost:30800
+      costPerDayEur: 0.60
+      defaults:
+        ttlHours: 24
+        cpu: 50m
+        memory: 64Mi

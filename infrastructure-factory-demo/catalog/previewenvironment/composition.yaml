@@ -1,0 +1,239 @@
+# PreviewEnvironment -> namespace preview-<name> with the service's Deployment,
+# Service and Ingress, plus a copy of the team database's credentials when the
+# request references a PostgresDatabase.
+apiVersion: apiextensions.crossplane.io/v1
+kind: Composition
+metadata:
+  name: previewenvironment
+  labels:
+    catalog.factory.demo/product: preview
+spec:
+  compositeTypeRef:
+    apiVersion: catalog.factory.demo/v1alpha1
+    kind: PreviewEnvironment
+  mode: Pipeline
+  pipeline:
+    - step: render
+      functionRef:
+        name: function-go-templating
+      requirements:
+        requiredResources:
+          - requirementName: catalog
+            apiVersion: v1
+            kind: ConfigMap
+            name: catalog-defaults
+            namespace: factory-system
+      input:
+        apiVersion: gotemplating.fn.crossplane.io/v1beta1
+        kind: GoTemplate
+        source: Inline
+        inline:
+          template: |
+            {{- $layout := "2006-01-02T15:04:05Z07:00" }}
+            {{- $xr := .observed.composite.resource }}
+            {{- $required := merge (dict) (.requiredResources | default dict) (.extraResources | default dict) }}
+            {{- $catalogItems := dig "catalog" "items" (list) $required }}
+            {{- if not $catalogItems }}{{ fail "ConfigMap factory-system/catalog-defaults not found" }}{{ end }}
+            {{- $catalog := index (index $catalogItems 0).resource.data "catalog.yaml" | fromYaml }}
+            {{- $pv := $catalog.preview }}
+            {{- $name := $xr.metadata.name }}
+            {{- $ns := printf "preview-%s" $name }}
+            {{- $team := $xr.spec.team }}
+            {{- $teamNs := printf "team-%s" $team }}
+            {{- $svc := $xr.spec.service }}
+            {{- $branchTag := regexReplaceAll "[^a-z0-9.-]+" (lower $xr.spec.branch) "-" | trunc 63 | trimAll "-." }}
+            {{- $tag := dig "spec" "imageTag" $branchTag $xr }}
+            {{- $image := printf "%s/%s:%s" $pv.imageRegistry $svc $tag }}
+            {{- $url := replace "{name}" $name $pv.urlTemplate }}
+            {{- $host := regexReplaceAll "^https?://([^:/]+).*$" $url "${1}" }}
+            {{- $ttl := int (dig "spec" "ttlHours" $pv.defaults.ttlHours $xr) }}
+            {{- $db := dig "spec" "database" "name" "" $xr }}
+            {{- $labels := dict "factory.demo/team" $team "factory.demo/product" "preview" "factory.demo/preview" $name "factory.demo/region" $xr.spec.region }}
+
+            {{- /* The database secret lives in the team namespace: copy what the service needs. */}}
+            {{- $dbSecret := dict }}
+            {{- if $db }}
+            {{- $items := dig "db-secret" "items" (list) $required }}
+            {{- if $items }}{{ $dbSecret = (index $items 0).resource }}{{ end }}
+            ---
+            apiVersion: meta.gotemplating.fn.crossplane.io/v1alpha1
+            kind: ExtraResources
+            requirements:
+              db-secret:
+                apiVersion: v1
+                kind: Secret
+                matchName: {{ $db }}-app
+                namespace: {{ $teamNs }}
+            {{- end }}
+
+            {{- /* Observed state */}}
+            {{- $deploy := dig "resources" "deployment" "resource" (dict) .observed }}
+            {{- $readyReplicas := int (dig "status" "readyReplicas" 0 $deploy) }}
+            {{- $updatedReplicas := int (dig "status" "updatedReplicas" 0 $deploy) }}
+            {{- $ready := and (ge $readyReplicas 1) (ge $updatedReplicas 1) }}
+            {{- $requestedAt := dig "metadata" "annotations" "factory.demo/requested-at" $xr.metadata.creationTimestamp $xr }}
+            {{- $expiresAt := dateInZone $layout (dateModify (printf "%dh" $ttl) (toDate $layout $requestedAt)) "UTC" }}
+            {{- $readyAt := dig "status" "readyAt" "" $xr }}
+            {{- if and $ready (not $readyAt) }}{{ $readyAt = dateInZone $layout now "UTC" }}{{ end }}
+
+            {{- $phase := "Pending" }}
+            {{- $message := "creating the environment" }}
+            {{- if and $db (not $dbSecret) }}{{ $phase = "WaitingForDatabase" }}{{ $message = printf "waiting for database %s in %s" $db $teamNs }}
+            {{- else if $ready }}{{ $phase = "Ready" }}{{ $message = printf "serving %s" $image }}
+            {{- else if $readyAt }}{{ $phase = "Degraded" }}{{ $message = printf "%s is not ready" $image }}
+            {{- else if $deploy }}{{ $phase = "Provisioning" }}{{ $message = printf "starting %s" $image }}
+            {{- end }}
+            ---
+            apiVersion: v1
+            kind: Namespace
+            metadata:
+              name: {{ $ns }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: namespace
+                gotemplating.fn.crossplane.io/ready: "True"
+                factory.demo/expires-at: {{ $expiresAt }}
+              labels:
+                {{- toYaml $labels | nindent 4 }}
+            {{- if $dbSecret }}
+            ---
+            apiVersion: v1
+            kind: Secret
+            metadata:
+              name: database
+              namespace: {{ $ns }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: database-secret
+                gotemplating.fn.crossplane.io/ready: "True"
+              labels:
+                {{- toYaml $labels | nindent 4 }}
+            type: Opaque
+            data:
+              DATABASE_HOST: {{ printf "%s-rw.%s.svc" $db $teamNs | b64enc }}
+              DATABASE_PORT: {{ "5432" | b64enc }}
+              DATABASE_NAME: {{ $dbSecret.data.dbname }}
+              DATABASE_USER: {{ $dbSecret.data.username }}
+              DATABASE_PASSWORD: {{ $dbSecret.data.password }}
+            {{- end }}
+            {{- if or (not $db) $dbSecret }}
+            ---
+            apiVersion: apps/v1
+            kind: Deployment
+            metadata:
+              name: {{ $svc }}
+              namespace: {{ $ns }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: deployment
+                gotemplating.fn.crossplane.io/ready: {{ if $ready }}"True"{{ else }}"False"{{ end }}
+              labels:
+                app: {{ $svc }}
+                {{- toYaml $labels | nindent 4 }}
+            spec:
+              replicas: 1
+              # One replica per preview: a new image replaces the old pod.
+              strategy:
+                type: Recreate
+              selector:
+                matchLabels:
+                  app: {{ $svc }}
+              template:
+                metadata:
+                  labels:
+                    app: {{ $svc }}
+                    {{- toYaml $labels | nindent 8 }}
+                  annotations:
+                    prometheus.io/scrape: "true"
+                    prometheus.io/port: "8080"
+                spec:
+                  containers:
+                    - name: {{ $svc }}
+                      image: {{ $image }}
+                      imagePullPolicy: IfNotPresent
+                      ports:
+                        - name: http
+                          containerPort: 8080
+                      env:
+                        - name: OTEL_SERVICE_NAME
+                          value: {{ $svc }}
+                        {{- with $pv.otlpEndpoint }}
+                        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+                          value: {{ . }}
+                        {{- end }}
+                      {{- if $db }}
+                      envFrom:
+                        - secretRef:
+                            name: database
+                      {{- end }}
+                      readinessProbe:
+                        httpGet: { path: /readyz, port: http }
+                        periodSeconds: 3
+                        failureThreshold: 2
+                      livenessProbe:
+                        httpGet: { path: /healthz, port: http }
+                        periodSeconds: 10
+                      resources:
+                        requests:
+                          cpu: {{ $pv.defaults.cpu }}
+                          memory: {{ $pv.defaults.memory }}
+                        limits:
+                          memory: 128Mi
+            ---
+            apiVersion: v1
+            kind: Service
+            metadata:
+              name: {{ $svc }}
+              namespace: {{ $ns }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: service
+                gotemplating.fn.crossplane.io/ready: "True"
+              labels:
+                app: {{ $svc }}
+                {{- toYaml $labels | nindent 4 }}
+            spec:
+              selector:
+                app: {{ $svc }}
+              ports:
+                - name: http
+                  port: 80
+                  targetPort: http
+            ---
+            apiVersion: networking.k8s.io/v1
+            kind: Ingress
+            metadata:
+              name: {{ $svc }}
+              namespace: {{ $ns }}
+              annotations:
+                gotemplating.fn.crossplane.io/composition-resource-name: ingress
+                gotemplating.fn.crossplane.io/ready: "True"
+              labels:
+                {{- toYaml $labels | nindent 4 }}
+            spec:
+              ingressClassName: traefik
+              rules:
+                - host: {{ $host }}
+                  http:
+                    paths:
+                      - path: /
+                        pathType: Prefix
+                        backend:
+                          service:
+                            name: {{ $svc }}
+                            port:
+                              name: http
+            {{- end }}
+            ---
+            apiVersion: catalog.factory.demo/v1alpha1
+            kind: PreviewEnvironment
+            status:
+              phase: {{ $phase }}
+              message: {{ $message | quote }}
+              url: {{ $url }}
+              namespace: {{ $ns }}
+              image: {{ $image }}
+              sloTarget: {{ $pv.slo | quote }}
+              costPerDay: {{ $pv.costPerDayEur }}
+              requestedAt: {{ $requestedAt }}
+              expiresAt: {{ $expiresAt }}
+              {{- if $readyAt }}
+              readyAt: {{ $readyAt }}
+              timeToUsableCapacitySeconds: {{ sub (toDate $layout $readyAt).Unix (toDate $layout $requestedAt).Unix }}
+              {{- end }}

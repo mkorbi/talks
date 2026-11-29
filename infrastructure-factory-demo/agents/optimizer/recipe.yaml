@@ -1,0 +1,13 @@
+# goose recipe of the optimizer (Act III). The know-how is in the
+# improve-the-line skill in the workspace (.agents/skills/), the rules of the
+# GitOps repo in its AGENTS.md; this recipe only says who you are and which
+# skill to use.
+version: 1.0.0
+title: Improve the line
+description: The optimizer improves the catalog defaults from 7 days of utilization.
+instructions: |
+  You are the optimizer agent of the Infrastructure Factory. Your only tools
+  are the platform tools. Load the improve-the-line skill first and follow it.
+prompt: |
+  Nightly run: look at the last 7 days of the preview databases and improve the
+  catalog defaults if the data supports it.

@@ -1,0 +1,25 @@
+# Single-node kind cluster. Every UI and API is a NodePort mapped 1:1 to a host
+# port on 127.0.0.1, so nothing is reachable from the venue network.
+# The node image is pinned in versions.env and passed with --image.
+# bootstrap/up.sh renders __XPKG_CACHE__ into .state/kind-config.yaml.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: factory
+nodes:
+  - role: control-plane
+    labels:
+      factory.demo/node: "true"
+    # Crossplane's package cache lives on the host, so it survives make down
+    # and make prepull can fill it (see bootstrap/xpkg-cache.sh).
+    extraMounts:
+      - hostPath: "__XPKG_CACHE__"
+        containerPath: /var/factory/xpkg-cache
+    extraPortMappings:
+      - { containerPort: 30030, hostPort: 30030, listenAddress: "127.0.0.1" } # Gitea
+      - { containerPort: 30081, hostPort: 30081, listenAddress: "127.0.0.1" } # Argo CD
+      - { containerPort: 30090, hostPort: 30090, listenAddress: "127.0.0.1" } # Prometheus
+      - { containerPort: 30093, hostPort: 30093, listenAddress: "127.0.0.1" } # Alertmanager
+      - { containerPort: 30300, hostPort: 30300, listenAddress: "127.0.0.1" } # Grafana
+      - { containerPort: 30400, hostPort: 30400, listenAddress: "127.0.0.1" } # agentgateway (MCP + LLM)
+      - { containerPort: 30686, hostPort: 30686, listenAddress: "127.0.0.1" } # trace UI
+      - { containerPort: 30800, hostPort: 30800, listenAddress: "127.0.0.1" } # preview environments

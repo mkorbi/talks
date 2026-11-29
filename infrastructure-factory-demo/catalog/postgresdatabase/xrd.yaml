@@ -1,0 +1,72 @@
+# Product contract: PostgresDatabase. A team requests it in its namespace; the
+# composition turns it into a CloudNativePG cluster in the same namespace.
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: postgresdatabases.catalog.factory.demo
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  scope: Namespaced
+  group: catalog.factory.demo
+  names:
+    kind: PostgresDatabase
+    plural: postgresdatabases
+    categories: [catalog]
+  defaultCompositionRef:
+    name: postgresdatabase
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - { name: Team, type: string, jsonPath: .spec.team }
+        - { name: Size, type: string, jsonPath: .status.size }
+        - { name: Phase, type: string, jsonPath: .status.phase }
+        - { name: EUR/day, type: number, jsonPath: .status.costPerDay }
+        - { name: Age, type: date, jsonPath: .metadata.creationTimestamp }
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >-
+            A PostgreSQL database for one team. Sizes, prices and the SLO come from
+            the catalog (ConfigMap factory-system/catalog-defaults).
+          properties:
+            spec:
+              type: object
+              required: [team, region, dataClass, justification]
+              properties:
+                team:
+                  type: string
+                  pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  description: Owning team. Its namespace is team-<team>.
+                size:
+                  type: string
+                  enum: [XS, S, M, L]
+                  description: Size class. Omit it to get the catalog default size.
+                region:
+                  type: string
+                  enum: [eu, us]
+                dataClass:
+                  type: string
+                  enum: [public, internal, confidential]
+                  description: Highest classification of the data stored. Confidential requires region eu.
+                justification:
+                  type: string
+                  minLength: 10
+                  description: Why the team needs it, in one sentence. Shown on the pull request.
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                  description: Pending, Provisioning, Ready or Degraded.
+                message: { type: string }
+                size: { type: string, description: Size class in effect, after defaults. }
+                connectionSecret: { type: string, description: Secret with username, password, host, port and dbname. }
+                endpoint: { type: string }
+                sloTarget: { type: string }
+                costPerDay: { type: number, description: Daily cost in EUR. }
+                requestedAt: { type: string, format: date-time }
+                readyAt: { type: string, format: date-time }
+                timeToUsableCapacitySeconds: { type: integer }

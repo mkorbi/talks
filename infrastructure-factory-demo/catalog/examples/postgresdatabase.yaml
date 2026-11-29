@@ -1,0 +1,14 @@
+# Milestone 2 example: what an agent would request, committed by hand.
+apiVersion: catalog.factory.demo/v1alpha1
+kind: PostgresDatabase
+metadata:
+  name: checkout-db
+  namespace: team-checkout
+  labels:
+    factory.demo/team: checkout
+spec:
+  team: checkout
+  size: S
+  region: eu
+  dataClass: internal
+  justification: Orders for the checkout preview environment.

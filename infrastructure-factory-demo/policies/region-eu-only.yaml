@@ -1,0 +1,49 @@
+# Guardrail: data residency. Teams whose namespace is labelled
+# factory.demo/eu-only=true may only request region eu, and confidential data
+# always stays in eu, whoever asks.
+apiVersion: policies.kyverno.io/v1
+kind: ValidatingPolicy
+metadata:
+  name: region-eu-only
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    policies.kyverno.io/title: EU-only regions
+    policies.kyverno.io/description: >-
+      EU-only teams request region eu only; dataClass confidential requires region eu.
+spec:
+  validationActions: [Deny]
+  evaluation:
+    background:
+      enabled: false
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [catalog.factory.demo]
+        apiVersions: [v1alpha1]
+        operations: [CREATE, UPDATE]
+        resources: [postgresdatabases, previewenvironments]
+  matchConditions:
+    - name: new-or-moved
+      expression: >-
+        request.operation == "CREATE" ||
+        object.spec.region != oldObject.spec.region ||
+        object.spec.?dataClass.orValue("") != oldObject.spec.?dataClass.orValue("")
+  variables:
+    - name: team
+      expression: object.spec.team
+    - name: region
+      expression: object.spec.region
+    - name: dataClass
+      expression: object.spec.?dataClass.orValue("internal")
+    - name: euOnly
+      expression: >-
+        dyn(resource.List("v1", "namespaces", "", {"factory.demo/team": variables.team}).items)
+          .exists(n, n.metadata.?labels[?"factory.demo/eu-only"].orValue("") == "true")
+  validations:
+    - expression: '!variables.euOnly || variables.region == "eu"'
+      messageExpression: >-
+        "Denied by policy region-eu-only: team " + variables.team + " is EU-only and requested region " +
+        variables.region + ". Allowed regions: eu. Set region: eu."
+    - expression: 'variables.dataClass != "confidential" || variables.region == "eu"'
+      messageExpression: >-
+        "Denied by policy region-eu-only: dataClass confidential must stay in region eu, requested " +
+        variables.region + ". Set region: eu, or use dataClass internal if the data allows it."

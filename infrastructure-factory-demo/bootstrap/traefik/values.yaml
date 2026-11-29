@@ -1,0 +1,33 @@
+# Traefik routes http://<preview>.preview.localhost:30800 to preview environments.
+# Browsers, curl and Python resolve *.localhost to 127.0.0.1 without DNS.
+deployment:
+  replicas: 1
+service:
+  spec:
+    type: NodePort
+ports:
+  web:
+    nodePort: 30800
+  websecure:
+    expose:
+      default: false
+ingressClass:
+  enabled: true
+  isDefaultClass: true
+providers:
+  kubernetesCRD:
+    enabled: false
+  kubernetesIngress:
+    enabled: true
+ingressRoute:
+  dashboard:
+    enabled: false
+global:
+  # No phoning home: the venue Wi-Fi may be gone.
+  checkNewVersion: false
+  sendAnonymousUsage: false
+log:
+  level: WARN
+resources:
+  requests: { cpu: 20m, memory: 48Mi }
+  limits: { memory: 128Mi }

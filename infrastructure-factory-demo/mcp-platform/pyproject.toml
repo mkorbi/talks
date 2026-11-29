@@ -1,0 +1,22 @@
+[project]
+name = "platform-mcp"
+version = "0.1.0"
+description = "The platform MCP server: the only interface agents get to the Infrastructure Factory."
+requires-python = ">=3.14"
+dependencies = [
+    "mcp==2.3.0",
+    "httpx==0.29.0",
+    "prometheus-client==0.26.0",
+    "opentelemetry-sdk==1.45.2",
+    "opentelemetry-exporter-otlp-proto-http==1.45.2",
+    "pyyaml==6.0.4",
+    "uvicorn==0.55.0",
+    "pydantic==2.14.4",
+]
+
+[project.scripts]
+platform-mcp = "platform_mcp.server:main"
+
+[build-system]
+requires = ["uv_build>=0.13,<0.14"]
+build-backend = "uv_build"

@@ -1,0 +1,83 @@
+# Product contract: PreviewEnvironment. One service at a branch image in its own
+# namespace, with a URL. Cluster-scoped, because it composes that namespace.
+apiVersion: apiextensions.crossplane.io/v2
+kind: CompositeResourceDefinition
+metadata:
+  name: previewenvironments.catalog.factory.demo
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  scope: Cluster
+  group: catalog.factory.demo
+  names:
+    kind: PreviewEnvironment
+    plural: previewenvironments
+    categories: [catalog]
+  defaultCompositionRef:
+    name: previewenvironment
+  versions:
+    - name: v1alpha1
+      served: true
+      referenceable: true
+      additionalPrinterColumns:
+        - { name: Team, type: string, jsonPath: .spec.team }
+        - { name: Image, type: string, jsonPath: .status.image }
+        - { name: Phase, type: string, jsonPath: .status.phase }
+        - { name: URL, type: string, jsonPath: .status.url }
+        - { name: Age, type: date, jsonPath: .metadata.creationTimestamp }
+      schema:
+        openAPIV3Schema:
+          type: object
+          description: >-
+            A preview environment of one service at a branch. Gets namespace
+            preview-<name> and the URL http://<name>.preview.localhost:30800.
+          properties:
+            spec:
+              type: object
+              required: [team, service, branch, region]
+              properties:
+                team:
+                  type: string
+                  pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                service:
+                  type: string
+                  pattern: "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                  description: Service to deploy, for example checkout.
+                branch:
+                  type: string
+                  description: Git branch. The image tag defaults to the branch name made DNS-safe.
+                imageTag:
+                  type: string
+                  description: Overrides the image tag derived from the branch.
+                region:
+                  type: string
+                  enum: [eu, us]
+                ttlHours:
+                  type: integer
+                  minimum: 1
+                  maximum: 168
+                  description: Hours until the environment expires. Defaults to the catalog default.
+                database:
+                  type: object
+                  description: A PostgresDatabase of the same team to connect to.
+                  required: [name]
+                  properties:
+                    name: { type: string }
+                justification:
+                  type: string
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                  description: Pending, WaitingForDatabase, Provisioning, Ready or Degraded.
+                message: { type: string }
+                url: { type: string }
+                namespace: { type: string }
+                image: { type: string }
+                sloTarget: { type: string }
+                costPerDay: { type: number, description: Daily cost in EUR, without the database. }
+                requestedAt: { type: string, format: date-time }
+                readyAt: { type: string, format: date-time }
+                expiresAt: { type: string, format: date-time }
+                timeToUsableCapacitySeconds: { type: integer }

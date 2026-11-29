@@ -1,0 +1,27 @@
+# Static volume for Crossplane's package cache, backed by the kind extraMount of
+# .cache/xpkg on the host.
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: crossplane-package-cache
+spec:
+  capacity: { storage: 100Mi }
+  accessModes: [ReadWriteOnce]
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: ""
+  claimRef: { namespace: crossplane-system, name: crossplane-package-cache }
+  hostPath:
+    path: /var/factory/xpkg-cache
+    type: Directory
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: crossplane-package-cache
+  namespace: crossplane-system
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: ""
+  volumeName: crossplane-package-cache
+  resources:
+    requests: { storage: 100Mi }

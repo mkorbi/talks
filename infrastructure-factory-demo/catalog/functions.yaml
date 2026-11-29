@@ -1,0 +1,36 @@
+# Composition function used by both products. The package is pinned by digest
+# so Crossplane serves it from its cache without a registry lookup; the runtime
+# image is the same package by tag, preloaded into kind.
+apiVersion: pkg.crossplane.io/v1beta1
+kind: DeploymentRuntimeConfig
+metadata:
+  name: function-go-templating
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  deploymentTemplate:
+    spec:
+      selector: {}
+      template:
+        spec:
+          containers:
+            - name: package-runtime
+              image: xpkg.crossplane.io/crossplane-contrib/function-go-templating:${FUNCTION_GO_TEMPLATING_VERSION}
+              imagePullPolicy: IfNotPresent
+              resources:
+                requests: { cpu: 10m, memory: 32Mi }
+                limits: { memory: 128Mi }
+---
+apiVersion: pkg.crossplane.io/v1
+kind: Function
+metadata:
+  name: function-go-templating
+  annotations:
+    argocd.argoproj.io/sync-wave: "-2"
+spec:
+  package: ${FUNCTION_GO_TEMPLATING_PACKAGE}
+  packagePullPolicy: IfNotPresent
+  runtimeConfigRef:
+    apiVersion: pkg.crossplane.io/v1beta1
+    kind: DeploymentRuntimeConfig
+    name: function-go-templating

@@ -1,0 +1,45 @@
+# The merge bot: merges platform-gitops pull requests by risk class.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: merge-bot
+  namespace: factory-platform
+  labels: { app: merge-bot }
+spec:
+  replicas: 1
+  selector:
+    matchLabels: { app: merge-bot }
+  template:
+    metadata:
+      labels: { app: merge-bot }
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: merge-bot
+          image: __MERGE_BOT_IMAGE__
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          env:
+            - name: GITEA_TOKEN
+              valueFrom: { secretKeyRef: { name: merge-bot-gitea, key: token } }
+            - { name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://opentelemetry-collector.observability.svc.cluster.local:4318" }
+          readinessProbe:
+            httpGet: { path: /healthz, port: http }
+            periodSeconds: 5
+          resources:
+            requests: { cpu: 10m, memory: 64Mi }
+            limits: { memory: 192Mi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: merge-bot
+  namespace: factory-platform
+spec:
+  selector: { app: merge-bot }
+  ports:
+    - { name: http, port: 8080, targetPort: http }

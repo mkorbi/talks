@@ -1,0 +1,114 @@
+# Prometheus with Alertmanager and kube-state-metrics; no node-exporter or
+# pushgateway. Retention covers the 7 days of seeded utilization (Act III).
+server:
+  extraFlags:
+    - web.enable-lifecycle
+    # make reset deletes the demo's series through the admin API.
+    - web.enable-admin-api
+  retention: 15d
+  global:
+    scrape_interval: 10s
+    evaluation_interval: 10s
+    scrape_timeout: 5s
+  persistentVolume:
+    enabled: true
+    size: 2Gi
+  service:
+    type: NodePort
+    nodePort: 30090
+  # The dashboard's 7-day panels run subqueries over the seeded history; at
+  # 768Mi Prometheus ran within a few hundred MiB of its limit.
+  resources:
+    requests: { cpu: 50m, memory: 256Mi }
+    limits: { memory: 1Gi }
+alertmanager:
+  enabled: true
+  persistence:
+    enabled: false
+  # Alerts labelled notify=platform-agent go to the platform agent (Act II) at
+  # once; the agent handles each alert once until it resolves.
+  config:
+    enabled: true
+    global: {}
+    templates: ["/etc/alertmanager/*.tmpl"]
+    receivers:
+      - name: default-receiver
+      - name: platform-agent
+        webhook_configs:
+          - url: http://platform-agent.factory-platform.svc.cluster.local:8080/alerts
+            send_resolved: true
+    route:
+      receiver: default-receiver
+      group_wait: 10s
+      group_interval: 5m
+      repeat_interval: 3h
+      routes:
+        - receiver: platform-agent
+          matchers: ['notify = "platform-agent"']
+          group_by: [alertname, namespace]
+          group_wait: 0s
+          group_interval: 10s
+          repeat_interval: 1h
+  service:
+    type: NodePort
+    nodePort: 30093
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+kube-state-metrics:
+  enabled: true
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 128Mi }
+prometheus-node-exporter:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: preview-slo
+        interval: 5s
+        rules:
+          # Act II: the service of a preview environment is not ready, so it
+          # serves nothing. Fires about 30s after a bad deploy: kube-state-metrics
+          # is scraped every 10s, this group runs every 5s, 15s pending (a
+          # healthy start is ready within a few seconds).
+          - alert: PreviewNotReady
+            expr: |
+              label_replace(label_replace(
+                max by (namespace, container) (kube_pod_container_status_ready{namespace=~"preview-.+"}) == 0,
+                "environment", "$1", "namespace", "preview-(.+)"),
+                "service", "$1", "container", "(.+)")
+            for: 15s
+            labels: { severity: page, slo: availability, notify: platform-agent }
+            annotations:
+              summary: "{{ $labels.service }} in preview environment {{ $labels.environment }} is not ready and serves no traffic"
+          # The same SLO from the traffic side, when requests reach the service.
+          - alert: PreviewErrorRateHigh
+            expr: |
+              label_replace(
+                sum by (namespace) (rate(checkout_http_requests_total{namespace=~"preview-.+",code=~"5.."}[1m]))
+                  / sum by (namespace) (rate(checkout_http_requests_total{namespace=~"preview-.+"}[1m])) > 0.05,
+                "environment", "$1", "namespace", "preview-(.+)")
+            for: 30s
+            labels: { severity: page, slo: errors, service: checkout, notify: platform-agent }
+            annotations:
+              summary: "checkout in preview environment {{ $labels.environment }} answers {{ $value | humanizePercentage }} of requests with 5xx"
+  recording_rules.yml:
+    groups:
+      - name: factory
+        interval: 15s
+        rules:
+          # Live utilization of each preview environment: 1 while its service
+          # handles business traffic, 0 while it idles. The Factory floor
+          # dashboard and factory.metrics average it over their time range;
+          # Act III's seeded history uses the same series name.
+          - record: factory_utilization_ratio
+            labels:
+              product: preview
+            expr: |
+              label_replace(
+                (sum by (namespace) (rate(checkout_http_requests_total{namespace=~"preview-.+",route="/api/checkout"}[2m])) > bool 0)
+                or (max by (namespace) (kube_pod_container_status_ready{namespace=~"preview-.+"}) * 0),
+                "environment", "$1", "namespace", "preview-(.+)")

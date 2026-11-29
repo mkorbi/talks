@@ -1,0 +1,156 @@
+# yaml-language-server: $schema=https://agentgateway.dev/schema/config
+# agentgateway v1.7: the single door for agents. One port serves MCP at /mcp and
+# the LLM APIs at /v1/messages and /v1/chat/completions.
+# bootstrap/platform-services.sh renders the __PLACEHOLDERS__.
+config:
+  adminAddr: 0.0.0.0:15000
+  statsAddr: 0.0.0.0:15020
+  readinessAddr: 0.0.0.0:15021
+  logging:
+    format: json
+    level: info
+    fields:
+      add:
+        agent: 'apiKey.identity'
+  tracing:
+    otlpEndpoint: http://opentelemetry-collector.observability.svc.cluster.local:4317
+    otlpProtocol: grpc
+    randomSampling: "true"
+    fields:
+      add:
+        factory.agent: 'apiKey.identity'
+
+gateways:
+  default:
+    port: 8080
+
+# --- MCP: the platform server, nothing else.
+mcp:
+  statefulMode: stateless
+  prefixMode: never
+  targets:
+    - name: platform
+      mcp:
+        host: http://platform-mcp.factory-platform.svc.cluster.local:8080/mcp
+  policies:
+    # Each agent is its own identity with its own key (keys live in .state/agent-keys.env).
+    # team binds a key to the team it acts for ("*": platform-wide agents);
+    # the platform MCP server refuses requests for any other team.
+    apiKey:
+      mode: strict
+      keys:
+        - keyHash: sha256:__DEVELOPER_KEY_HASH__
+          metadata: { identity: developer-agent, role: developer, team: checkout }
+        - keyHash: sha256:__PLATFORM_KEY_HASH__
+          metadata: { identity: platform-agent, role: platform, team: "*" }
+        - keyHash: sha256:__OPTIMIZER_KEY_HASH__
+          metadata: { identity: optimizer-agent, role: optimizer, team: "*" }
+        # Not an agent: the checkout team's CI pipeline, which ships a new build
+        # of a branch through the same contract (Act II's faulty deploy).
+        - keyHash: sha256:__CI_KEY_HASH__
+          metadata: { identity: ci-pipeline, role: ci, team: checkout }
+    # Least privilege per role; tools a role may not call are not even listed.
+    mcpAuthorization:
+      rules:
+        - allow: >-
+            apiKey.role == "developer" &&
+            mcp.tool.name in ["catalog.list_products", "catalog.request", "env.status", "factory.metrics"]
+        - allow: >-
+            apiKey.role == "platform" &&
+            mcp.tool.name in ["signals.query", "change.propose", "env.status", "catalog.list_products", "factory.metrics"]
+        - allow: >-
+            apiKey.role == "ci" &&
+            mcp.tool.name in ["catalog.request", "env.status"]
+        - allow: >-
+            apiKey.role == "optimizer" &&
+            mcp.tool.name in ["factory.metrics", "change.propose", "catalog.list_products"]
+    # env.status can wait up to 60s for Ready on the server side, so agents do
+    # not poll; the default upstream timeout is 10s.
+    timeout:
+      requestTimeout: 90s
+      backendRequestTimeout: 75s
+    # A runaway agent cannot hammer the platform: each identity gets its own
+    # bucket of 120 MCP requests, refilled with 60 per minute (a tool call is
+    # about three requests: initialize, list, call). Beyond it: HTTP 429.
+    localRateLimit:
+      - { type: requests, key: apiKey.identity, maxTokens: 120, tokensPerFill: 60, fillInterval: 60s }
+    # The MCP server records who called and for which team; only the gateway
+    # can reach it, and "set" replaces anything a caller sends in these headers.
+    transformations:
+      request:
+        set:
+          x-factory-agent: 'apiKey.identity'
+          x-factory-team: 'apiKey.team'
+
+# --- LLM: agents never hold a provider key.
+llm:
+  policies:
+    # The three agents may call models; the CI pipeline may not.
+    apiKey:
+      mode: strict
+      keys:
+        - keyHash: sha256:__DEVELOPER_KEY_HASH__
+          metadata: { identity: developer-agent, role: developer }
+        - keyHash: sha256:__PLATFORM_KEY_HASH__
+          metadata: { identity: platform-agent, role: platform }
+        - keyHash: sha256:__OPTIMIZER_KEY_HASH__
+          metadata: { identity: optimizer-agent, role: optimizer }
+    # A token budget per agent: bursts up to 200k tokens, 20k per minute after
+    # that (Act I takes about 40k). Beyond it: HTTP 429.
+    localRateLimit:
+      - { type: tokens, key: apiKey.identity, maxTokens: 200000, tokensPerFill: 20000, fillInterval: 60s }
+    # A request that hangs (a connection whose network disappeared) ends after
+    # 150s; the local model needs up to about 110s for a long first answer.
+    timeout:
+      backendRequestTimeout: 150s
+  models:
+    - name: factory-hosted
+      provider: anthropic
+      params:
+        model: __HOSTED_MODEL__
+        # agentgateway fills this from its environment (the agentgateway-llm
+        # Secret), so the key never lands in the ConfigMap.
+        apiKey: "${ANTHROPIC_API_KEY}"
+      # One failure (no network, an outage) takes the hosted model out of the
+      # failover for 2 minutes, so factory-agent goes straight to Ollama. Then
+      # it is healthy again (restoreHealth above healthThreshold) and the next
+      # request tries it; without these two it stayed evicted for good.
+      health:
+        unhealthyExpression: response.code >= 500
+        eviction: { duration: 120s, consecutiveFailures: 1, restoreHealth: 1.0, healthThreshold: 0.5 }
+      # What leaves the building: secrets are masked in everything sent to the
+      # model and everything it answers. Commit SHAs stay readable.
+      guardrails: &secretMasking
+        request:
+          - regex:
+              action: mask
+              rules: &secretPatterns
+                - pattern: 'fak_[a-z]+_[0-9a-f]{16,}'                     # agent keys
+                - pattern: 'sk-ant-[A-Za-z0-9_-]{20,}'                    # Anthropic API keys
+                - pattern: 'AKIA[0-9A-Z]{16}'                             # AWS access keys
+                - pattern: 'postgres(ql)?://[^:/\s]+:[^@\s]+@'            # connection strings with a password
+                - pattern: '-----BEGIN [A-Z ]*PRIVATE KEY-----'           # private keys
+        response:
+          - regex:
+              action: mask
+              rules: *secretPatterns
+    - name: factory-local
+      provider: ollama
+      params:
+        model: __OLLAMA_MODEL__
+        # Ollama serves the OpenAI-compatible API under /v1.
+        baseUrl: http://host.docker.internal:11434/v1
+      # No thinking phase for the local model: qwen3 otherwise thinks 15 to 100s
+      # per turn, and sometimes ends after thinking without acting. The
+      # platform does the arithmetic (suggestedParams, alternatives).
+      overrides:
+        reasoning_effort: none
+      guardrails: *secretMasking
+  virtualModels:
+    # Hosted first, the laptop's Ollama when the venue network is gone.
+    - name: factory-agent
+      routing:
+        failover:
+          targets:
+            - { model: factory-hosted, priority: 0 }
+            - { model: factory-local, priority: 1 }

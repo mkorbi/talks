@@ -10,7 +10,7 @@ The agent side is built from projects of the Agentic AI Foundation (AAIF):
 **goose** runs all three agents, the **Model Context Protocol** is the
 platform's only API, **AGENTS.md** tells agents about a repository, and
 **Agent Skills** carry the platform's know-how (see [AAIF building
-blocks](#aaif-building-blocks)).
+blocks](#aaif-building-blocks)) and agentgateway as AI GW for models, policies and guardrails.
 
 ## Quick start
 
